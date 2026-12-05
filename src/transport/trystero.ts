@@ -10,6 +10,10 @@ const loaders = {
   torrent: () => import("@trystero-p2p/torrent"),
 };
 
+// Повторный вход в ту же комнату (остановили и снова начали сессию на этой доске)
+// должен дождаться, пока Trystero закончит выходить из неё.
+const leaving = new Map<string, Promise<void>>();
+
 /**
  * Комната через публичные серверы сигналинга. Через них идут только
  * зашифрованные предложения соединения (SDP); сами данные доски — напрямую
@@ -21,6 +25,7 @@ export async function joinTrysteroRoom(
   password: string,
 ): Promise<Transport> {
   const mod = await loaders[cfg.sig]();
+  await leaving.get(roomId)?.catch(() => {});
   const room: Room = mod.joinRoom(
     {
       appId: APP_ID,
@@ -92,7 +97,7 @@ export async function joinTrysteroRoom(
     peers: () => [...peers],
     leave: () => {
       clearInterval(timer);
-      void room.leave();
+      leaving.set(roomId, room.leave());
     },
   };
 }

@@ -110,3 +110,35 @@ body { overscroll-behavior: none; }
   .lk-add { flex-wrap: wrap; }
   .lk-seg button { font-size: .78rem; padding: 8px 2px; }
 }
+
+/* ---------- доски ---------- */
+.lk-pill svg { width: 16px; height: 16px; flex: none; }
+.lk-pill-text { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lk-boards { display: flex; flex-direction: column; gap: 10px; padding: 12px; font-size: .9rem; color: var(--text-primary-color); }
+.lk-boards .lk-muted { color: var(--color-gray-50, #6b6b76); font-size: .8rem; line-height: 1.4; }
+.lk-boards .lk-new { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-surface-lowest, #fff); }
+.lk-boards ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.lk-boards li { display: flex; align-items: center; gap: 4px; border-radius: 8px; padding: 2px 4px 2px 0; }
+.lk-boards li:hover { background: var(--button-hover-bg, #f1f0ff); }
+.lk-boards li.active { background: var(--color-surface-primary-container, #e0dfff); }
+.lk-board-main {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  border: none; background: none; padding: 8px 10px; text-align: left; cursor: pointer; color: inherit; font: inherit;
+}
+.lk-board-name { font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lk-board-meta { font-size: .75rem; color: var(--color-gray-50, #6b6b76); }
+.lk-boards li input {
+  flex: 1; min-width: 0; margin: 4px 6px; padding: 6px 8px; font: inherit; border-radius: 6px;
+  border: 1px solid var(--color-primary); background: var(--input-bg-color, #fff); color: inherit;
+}
+.lk-board-actions, .lk-board-confirm { display: flex; align-items: center; gap: 2px; flex: none; }
+.lk-board-actions { opacity: 0; transition: opacity .15s; }
+.lk-boards li:hover .lk-board-actions, .lk-boards li.active .lk-board-actions, .lk-board-actions:focus-within { opacity: 1; }
+@media (hover: none) { .lk-board-actions { opacity: 1; } }
+.lk-board-confirm span { font-size: .8rem; margin-right: 4px; }
+.lk-icon {
+  border: none; background: none; cursor: pointer; color: inherit; font: inherit; font-size: .9rem;
+  min-width: 28px; height: 28px; border-radius: 6px; padding: 0 6px;
+}
+.lk-icon:hover { background: var(--button-hover-bg, #e9e8ff); }
+.lk-icon.danger { color: var(--color-danger, #db6965); font-weight: 600; }

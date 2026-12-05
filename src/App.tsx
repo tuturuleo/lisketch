@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  CaptureUpdateAction,
+  DefaultSidebar,
   Excalidraw,
   LiveCollaborationTrigger,
   MainMenu,
+  Sidebar,
   WelcomeScreen,
   useHandleLibrary,
 } from "@excalidraw/excalidraw";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import { BoardsPanel } from "./BoardsPanel";
 import { Collab } from "./collab";
 import {
   baseUrl,
@@ -25,13 +29,35 @@ import {
 } from "./config";
 import { JoinDialog } from "./JoinDialog";
 import { ShareDialog, type SessionView } from "./ShareDialog";
-import { SOLO, libraryAdapter, loadScene, roomKey, saveScene } from "./storage";
+import {
+  createBoard,
+  deleteBoard,
+  duplicateBoard,
+  getCurrentBoardId,
+  isRoomCopy,
+  libraryAdapter,
+  listBoards,
+  loadScene,
+  roomKey,
+  saveScene,
+  setCurrentBoardId,
+  updateBoard,
+  type BoardMeta,
+  type Saved,
+} from "./storage";
 import { ManualTransport } from "./transport/manual";
 import { joinTrysteroRoom } from "./transport/trystero";
 import type { Transport, TransportStatus } from "./transport/types";
 import { statusColor, statusText } from "./ui";
 
 const LS_THEME = "lisketch:theme";
+
+const boardsIcon = (
+  <svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <rect x="3" y="7" width="14" height="13" rx="2" />
+    <path d="M7 4h12a2 2 0 0 1 2 2v10" />
+  </svg>
+);
 const startHash = parseHash();
 
 export default function App() {
@@ -43,19 +69,36 @@ export default function App() {
   const [join, setJoin] = useState<HashInfo>(null);
   const [joined, setJoined] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem(LS_THEME) || "light");
+  const [boards, setBoards] = useState<BoardMeta[]>([]);
+  const [boardId, setBoardId] = useState<string | null>(null);
 
   const collab = useRef<Collab | null>(null);
-  // куда сохраняется доска: своя, комнаты или null (ученик по ручному приглашению ещё не подключился)
-  const storageKey = useRef<string | null>(
-    startHash?.kind === "room" ? roomKey(startHash.roomId) : startHash?.kind === "offer" ? null : SOLO,
-  );
+  // куда сохраняется сцена: id своей доски, room:<id> (копия ученика) или null (ещё не подключились)
+  const storageKey = useRef<string | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const lastTouch = useRef(0);
 
   useHandleLibrary({ excalidrawAPI: api, adapter: libraryAdapter });
 
   const initialData = useMemo(
     () => async () => {
-      const saved = storageKey.current ? await loadScene(storageKey.current) : undefined;
+      const list = await listBoards();
+      setBoards(list);
+      let key: string | null;
+      if (startHash?.kind === "room") {
+        // своя доска, открытая по своей же ссылке, — работаем с ней, а не с копией
+        const own = list.find((b) => b.roomId === startHash.roomId);
+        key = own ? own.id : roomKey(startHash.roomId);
+        if (own) setBoardId(own.id);
+      } else if (startHash?.kind === "offer") {
+        key = null;
+      } else {
+        const cur = list.find((b) => b.id === getCurrentBoardId()) ?? list[0];
+        key = cur.id;
+        setBoardId(cur.id);
+      }
+      storageKey.current = key;
+      const saved = key ? await loadScene(key) : undefined;
       return {
         elements: saved?.elements ?? [],
         files: saved?.files,
@@ -65,6 +108,28 @@ export default function App() {
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
+  );
+
+  /** немедленно сохранить то, что сейчас на холсте */
+  const flushSave = useCallback(async () => {
+    clearTimeout(saveTimer.current);
+    if (api && storageKey.current) await saveScene(storageKey.current, api);
+  }, [api]);
+
+  /** показать на холсте другую сцену (без записи в историю отмены) */
+  const showScene = useCallback(
+    (saved: Saved | undefined) => {
+      if (!api) return;
+      if (saved?.files) api.addFiles(Object.values(saved.files));
+      api.updateScene({
+        elements: saved?.elements ?? [],
+        appState: { viewBackgroundColor: saved?.bg ?? "#ffffff" },
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+      api.history.clear();
+      if (saved?.elements.some((e) => !e.isDeleted)) api.scrollToContent(undefined, { fitToContent: false });
+    },
+    [api],
   );
 
   const attach = useCallback(
@@ -82,7 +147,6 @@ export default function App() {
     async (roomId: string, cfg: NetConfig, name: string, password: string) => {
       if (!api) return;
       saveName(name);
-      storageKey.current = roomKey(roomId);
       const transport = await joinTrysteroRoom(roomId, cfg, password);
       attach(transport, name, {
         kind: "room",
@@ -94,13 +158,55 @@ export default function App() {
     [api, attach],
   );
 
-  const goSolo = useCallback(async () => {
+  const endSession = () => {
+    collab.current?.dispose();
+    collab.current = null;
     history.replaceState(null, "", baseUrl());
-    storageKey.current = SOLO;
-    const saved = await loadScene(SOLO);
-    api?.updateScene({ elements: saved?.elements ?? [] });
-    if (saved?.files) api?.addFiles(Object.values(saved.files));
+    setSession(null);
+    setPeers(0);
+    setStatus(null);
+    setShareOpen(false);
+    setJoined(false);
+  };
+
+  const openBoard = useCallback(
+    async (id: string) => {
+      if (!api) return;
+      await flushSave();
+      if (collab.current) endSession();
+      storageKey.current = id;
+      setBoardId(id);
+      setCurrentBoardId(id);
+      showScene(await loadScene(id));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [api, flushSave, showScene],
+  );
+
+  /** ученик закончил урок: его копию превращаем в собственную доску, ничего не затирая */
+  const keepGuestCopy = useCallback(async () => {
+    if (!api || !storageKey.current || !isRoomCopy(storageKey.current)) return false;
+    const els = api.getSceneElementsIncludingDeleted().filter((e) => !e.isDeleted);
+    if (!els.length) return false;
+    const date = new Date().toLocaleDateString("ru", { day: "numeric", month: "long" });
+    const { board, list } = await createBoard(`Урок ${date}`, {
+      elements: els,
+      files: api.getFiles(),
+      bg: api.getAppState().viewBackgroundColor,
+    });
+    setBoards(list);
+    storageKey.current = board.id;
+    setBoardId(board.id);
+    setCurrentBoardId(board.id);
+    return true;
   }, [api]);
+
+  const leaveToOwnBoard = useCallback(async () => {
+    history.replaceState(null, "", baseUrl());
+    const list = await listBoards();
+    const cur = list.find((b) => b.id === getCurrentBoardId()) ?? list[0];
+    await openBoard(cur.id);
+  }, [openBoard]);
 
   // открыли ссылку-приглашение
   useEffect(() => {
@@ -135,24 +241,23 @@ export default function App() {
       attach(transport, name, { kind: "manual", role: "host", transport, cfg });
       return;
     }
-    const roomId = randomId();
+    // у каждой своей доски постоянный id комнаты — ссылка для ученика не меняется между уроками
+    let roomId = boards.find((b) => b.id === boardId)?.roomId;
+    if (!roomId) {
+      roomId = randomId();
+      if (boardId) setBoards(await updateBoard(boardId, { roomId }));
+    }
     const roomCfg: NetConfig = { ...cfg, sig: mode, ...(password ? { pw: true } : {}) };
     history.replaceState(null, "", roomHash(roomId, roomCfg));
-    await saveScene(roomKey(roomId), api);
     await startRoom(roomId, roomCfg, name, password);
   };
 
   const onStop = async () => {
-    collab.current?.dispose();
-    collab.current = null;
-    if (api && storageKey.current !== SOLO) await saveScene(SOLO, api);
-    storageKey.current = SOLO;
-    history.replaceState(null, "", baseUrl());
-    setSession(null);
-    setPeers(0);
-    setStatus(null);
-    setShareOpen(false);
-    setJoined(false);
+    await flushSave();
+    endSession();
+    if (!storageKey.current || isRoomCopy(storageKey.current)) {
+      if (!(await keepGuestCopy())) await leaveToOwnBoard();
+    }
   };
 
   const onChange = (_: unknown, appState: AppState) => {
@@ -162,10 +267,44 @@ export default function App() {
       localStorage.setItem(LS_THEME, appState.theme);
     }
     clearTimeout(saveTimer.current);
+    const key = storageKey.current;
     saveTimer.current = setTimeout(() => {
-      if (api && storageKey.current) void saveScene(storageKey.current, api);
+      if (!api || !key || key !== storageKey.current) return;
+      void saveScene(key, api);
+      // «изменена …» в списке досок — не чаще раза в 10 секунд
+      if (!isRoomCopy(key) && Date.now() - lastTouch.current > 10_000) {
+        lastTouch.current = Date.now();
+        void updateBoard(key, { updatedAt: Date.now() }).then(setBoards);
+      }
     }, 400);
   };
+
+  const boardsPanel = (
+    <BoardsPanel
+      boards={boards}
+      currentId={storageKey.current && !isRoomCopy(storageKey.current) ? boardId : null}
+      sessionActive={!!session}
+      onOpen={openBoard}
+      onCreate={async () => {
+        await flushSave();
+        const { board, list } = await createBoard(`Доска ${boards.length + 1}`);
+        setBoards(list);
+        await openBoard(board.id);
+      }}
+      onRename={async (id, name) => setBoards(await updateBoard(id, { name }))}
+      onDuplicate={async (id) => {
+        if (id === boardId) await flushSave();
+        setBoards((await duplicateBoard(id)).list);
+      }}
+      onDelete={async (id) => {
+        const list = await deleteBoard(id);
+        setBoards(list);
+        if (id === boardId) await openBoard(list[0].id);
+      }}
+    />
+  );
+  const currentName = boards.find((b) => b.id === boardId && storageKey.current === b.id)?.name;
+  const openBoardsTab = () => api?.toggleSidebar({ name: "default", tab: "boards", force: true });
 
   return (
     <div className={`lk-app ${theme === "dark" ? "lk-dark" : ""}`}>
@@ -178,6 +317,12 @@ export default function App() {
         onPointerUpdate={(p) => api && collab.current?.onPointer(p, api.getAppState())}
         renderTopRightUI={(isMobile) => (
           <div className="lk-top">
+            {currentName && (
+              <button className="lk-pill" onClick={openBoardsTab} title="Мои доски">
+                {boardsIcon}
+                {!isMobile && <span className="lk-pill-text">{currentName}</span>}
+              </button>
+            )}
             {session && (
               <button className="lk-pill" onClick={() => setShareOpen(true)} title={statusText(peers, status)}>
                 <span className={`lk-dot ${statusColor(peers, status)}`} />
@@ -189,6 +334,9 @@ export default function App() {
         )}
       >
         <MainMenu>
+          <MainMenu.Item icon={boardsIcon} onSelect={openBoardsTab}>
+            Мои доски
+          </MainMenu.Item>
           <MainMenu.DefaultItems.LoadScene />
           <MainMenu.DefaultItems.SaveToActiveFile />
           <MainMenu.DefaultItems.Export />
@@ -212,12 +360,23 @@ export default function App() {
             </WelcomeScreen.Center.Logo>
             <WelcomeScreen.Center.Heading>Все ваши данные сохраняются локально в браузере.</WelcomeScreen.Center.Heading>
             <WelcomeScreen.Center.Menu>
+              <WelcomeScreen.Center.MenuItem icon={boardsIcon} onSelect={openBoardsTab}>
+                Мои доски
+              </WelcomeScreen.Center.MenuItem>
               <WelcomeScreen.Center.MenuItemLoadScene />
               <WelcomeScreen.Center.MenuItemHelp />
               <WelcomeScreen.Center.MenuItemLiveCollaborationTrigger onSelect={() => setShareOpen(true)} />
             </WelcomeScreen.Center.Menu>
           </WelcomeScreen.Center>
         </WelcomeScreen>
+        <DefaultSidebar>
+          <DefaultSidebar.TabTriggers>
+            <Sidebar.TabTrigger tab="boards" title="Мои доски">
+              {boardsIcon}
+            </Sidebar.TabTrigger>
+          </DefaultSidebar.TabTriggers>
+          <Sidebar.Tab tab="boards">{boardsPanel}</Sidebar.Tab>
+        </DefaultSidebar>
       </Excalidraw>
 
       {shareOpen && (
@@ -250,7 +409,7 @@ export default function App() {
           }}
           onCancel={() => {
             setJoin(null);
-            if (!joined) void goSolo();
+            if (!joined) void leaveToOwnBoard();
           }}
         />
       )}
@@ -273,7 +432,7 @@ export default function App() {
           }}
           onCancel={() => {
             setJoin(null);
-            void onStop().then(goSolo);
+            void onStop();
           }}
         />
       )}
