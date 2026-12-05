@@ -384,6 +384,7 @@ export default function App() {
         isCollaborating={!!session}
         onChange={onChange}
         onPointerUpdate={(p) => api && collab.current?.onPointer(p, api.getAppState())}
+        onScrollChange={() => collab.current?.onScroll()}
         renderTopRightUI={(isMobile) => (
           <div className="lk-top">
             {away && lessonKey && (
@@ -401,7 +402,7 @@ export default function App() {
             {session && !away && (
               <button className="lk-pill" onClick={() => setShareOpen(true)} title={statusText(peers, status)}>
                 <span className={`lk-dot ${statusColor(peers, status)}`} />
-                {!isMobile && statusText(peers, status)}
+                {!isMobile && (peers > 0 ? peers : "Ждём…")}
               </button>
             )}
             <LiveCollaborationTrigger isCollaborating={!!session} onSelect={() => setShareOpen(true)} />

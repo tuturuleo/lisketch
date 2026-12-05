@@ -1,7 +1,9 @@
 import {
   CaptureUpdateAction,
   UserIdleState,
+  getVisibleSceneBounds,
   hashElementsVersion,
+  zoomToFitBounds,
   reconcileElements,
   restoreElements,
 } from "@excalidraw/excalidraw";
@@ -13,6 +15,7 @@ import type {
   BinaryFiles,
   Collaborator,
   ExcalidrawImperativeAPI,
+  OnUserFollowedPayload,
   SocketId,
 } from "@excalidraw/excalidraw/types";
 import type { Msg, Transport } from "./transport/types";
@@ -42,6 +45,10 @@ export class Collab {
   private bg: BackgroundScene | null = null;
   private syncTimer: ReturnType<typeof setInterval>;
   private lastRepair = new Map<string, number>();
+  /** кто сейчас следует за моим экраном */
+  private followers = new Set<SocketId>();
+  private viewTimer: ReturnType<typeof setTimeout> | null = null;
+  private unsubFollow: () => void;
 
   constructor(
     private api: ExcalidrawImperativeAPI,
@@ -63,10 +70,15 @@ export class Collab {
       this.setCollaborator(id as SocketId, { username: "…" });
       this.onPeers(transport.peers().length);
     });
+    // проп onUserFollow в Excalidraw 0.18 не вызывается — только подписка через API
+    this.unsubFollow = api.onUserFollow((p) => this.onUserFollow(p));
+
     // Сверка состояний: если какое-то сообщение потерялось по дороге, доски сами сойдутся
     this.syncTimer = setInterval(() => this.sendChecksum(), 4000);
     transport.onPeerLeave((id) => {
       this.collaborators.delete(id as SocketId);
+      this.setFollower(id as SocketId, false);
+      if (this.api.getAppState().userToFollow?.socketId === id) this.api.updateScene({ appState: { userToFollow: null } });
       this.pushCollaborators();
       this.onPeers(transport.peers().length);
     });
@@ -106,6 +118,37 @@ export class Collab {
       captureUpdate: CaptureUpdateAction.NEVER,
     });
     this.transport.send({ t: "away", v: false });
+    this.sendView();
+  }
+
+  // ---------- следование за экраном ----------
+
+  /** пользователь нажал «Следовать» / «Перестать следовать» на аватаре собеседника */
+  private onUserFollow({ userToFollow, action }: OnUserFollowedPayload) {
+    this.transport.send({ t: "follow", v: action === "FOLLOW" }, userToFollow.socketId);
+  }
+
+  /** мой экран сдвинулся — сообщаем тем, кто за мной следует */
+  onScroll() {
+    if (!this.followers.size || this.bg || this.viewTimer) return;
+    this.viewTimer = setTimeout(() => {
+      this.viewTimer = null;
+      this.sendView();
+    }, 50);
+  }
+
+  private sendView() {
+    if (this.bg) return;
+    const b = getVisibleSceneBounds(this.api.getAppState());
+    for (const id of this.followers) this.transport.send({ t: "view", b }, id);
+  }
+
+  private setFollower(id: SocketId, on: boolean) {
+    const had = this.followers.has(id);
+    if (on === had) return;
+    if (on) this.followers.add(id);
+    else this.followers.delete(id);
+    this.api.updateScene({ appState: { followedBy: new Set(this.followers) } });
   }
 
   /** вызывать из onChange Excalidraw */
@@ -166,6 +209,25 @@ export class Collab {
         this.lastRepair.set(from, now);
         console.info("[lisketch] доски разошлись — досылаю полную сцену");
         this.transport.send({ t: "scene", els: this.elements() as unknown as Msg[] }, from);
+        break;
+      }
+      case "follow":
+        this.setFollower(id, !!m.v);
+        if (m.v) this.sendView();
+        break;
+      case "view": {
+        // показываем ровно ту область, которую видит тот, за кем следуем
+        const appState = this.api.getAppState();
+        if (this.bg || appState.userToFollow?.socketId !== id) break;
+        this.api.updateScene({
+          appState: zoomToFitBounds({
+            appState,
+            bounds: m.b as [number, number, number, number],
+            fitToViewport: true,
+            viewportZoomFactor: 1,
+          }).appState,
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
         break;
       }
       case "need": {
@@ -238,6 +300,9 @@ export class Collab {
   dispose(): BackgroundScene | null {
     if (this.sceneTimer) clearTimeout(this.sceneTimer);
     clearInterval(this.syncTimer);
+    this.unsubFollow();
+    if (this.viewTimer) clearTimeout(this.viewTimer);
+    this.followers.clear();
     this.transport.leave();
     this.collaborators.clear();
     const bg = this.bg;

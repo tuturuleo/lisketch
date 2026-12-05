@@ -144,3 +144,9 @@ body { overscroll-behavior: none; }
 .lk-icon.danger { color: var(--color-danger, #db6965); font-weight: 600; }
 .lk-return { background: var(--color-primary, #6965db) !important; color: var(--color-surface-lowest, #fff) !important; font-weight: 600; }
 .lk-live { color: var(--lk-ok, #2f9e44); font-weight: 600; }
+
+/* место под аватары участников: без него Excalidraw сворачивает их в «+1» и «Следовать» не найти */
+.excalidraw .UserList__wrapper { min-width: 116px; }
+.lk-top { flex: none; }
+.lk-pill { white-space: nowrap; }
+.lk-pill-text { max-width: 140px; }
