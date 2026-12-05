@@ -1,0 +1,30 @@
+{
+  "name": "lisketch",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Excalidraw с p2p-синхронизацией без сервера: статический хостинг + WebRTC",
+  "type": "module",
+  "scripts": {
+    "fonts": "node scripts/copy-fonts.mjs",
+    "dev": "npm run fonts && vite",
+    "build": "npm run fonts && tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@excalidraw/excalidraw": "^0.18.1",
+    "@trystero-p2p/mqtt": "^0.27.0",
+    "@trystero-p2p/nostr": "^0.27.0",
+    "@trystero-p2p/torrent": "^0.27.0",
+    "idb-keyval": "^6.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}
