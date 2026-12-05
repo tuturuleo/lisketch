@@ -41,6 +41,7 @@ import {
   roomKey,
   saveScene,
   setCurrentBoardId,
+  writeScene,
   updateBoard,
   type BoardMeta,
   type Saved,
@@ -71,12 +72,25 @@ export default function App() {
   const [theme, setTheme] = useState(() => localStorage.getItem(LS_THEME) || "light");
   const [boards, setBoards] = useState<BoardMeta[]>([]);
   const [boardId, setBoardId] = useState<string | null>(null);
+  // доска, на которой идёт урок; преподаватель может временно уйти с неё на другие свои доски
+  const [lessonKey, setLessonKey] = useState<string | null>(null);
+  const [away, setAway] = useState(false);
 
   const collab = useRef<Collab | null>(null);
   // куда сохраняется сцена: id своей доски, room:<id> (копия ученика) или null (ещё не подключились)
   const storageKey = useRef<string | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const lastTouch = useRef(0);
+  const lessonKeyRef = useRef<string | null>(null);
+  // initialData грузится асинхронно; сессию начинаем только после того, как понятно, какая доска открыта
+  const sceneReady = useRef<{ promise: Promise<void>; resolve: () => void }>(null);
+  if (!sceneReady.current) {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => (resolve = r));
+    sceneReady.current = { promise, resolve };
+  }
+  const lessonBg = useRef<string | undefined>(undefined);
+  const bgSaveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useHandleLibrary({ excalidrawAPI: api, adapter: libraryAdapter });
 
@@ -99,6 +113,8 @@ export default function App() {
       }
       storageKey.current = key;
       const saved = key ? await loadScene(key) : undefined;
+      // дать Excalidraw применить сцену, потом разрешить старт сессии
+      setTimeout(() => sceneReady.current?.resolve(), 0);
       return {
         elements: saved?.elements ?? [],
         files: saved?.files,
@@ -136,7 +152,17 @@ export default function App() {
     (transport: Transport, name: string, view: SessionView) => {
       if (!api) return;
       collab.current?.dispose();
-      collab.current = new Collab(api, transport, name, setPeers);
+      const key = storageKey.current;
+      lessonKeyRef.current = key;
+      setLessonKey(key);
+      setAway(false);
+      collab.current = new Collab(api, transport, name, setPeers, (scene) => {
+        // правки учеников, пока преподаватель на другой доске, — сразу в хранилище доски урока
+        clearTimeout(bgSaveTimer.current);
+        bgSaveTimer.current = setTimeout(() => {
+          if (key) void writeScene(key, { ...scene, bg: lessonBg.current });
+        }, 400);
+      });
       transport.onStatus(setStatus);
       setSession(view);
     },
@@ -147,6 +173,7 @@ export default function App() {
     async (roomId: string, cfg: NetConfig, name: string, password: string) => {
       if (!api) return;
       saveName(name);
+      await sceneReady.current?.promise;
       const transport = await joinTrysteroRoom(roomId, cfg, password);
       attach(transport, name, {
         kind: "room",
@@ -159,8 +186,13 @@ export default function App() {
   );
 
   const endSession = () => {
-    collab.current?.dispose();
+    const bg = collab.current?.dispose();
+    clearTimeout(bgSaveTimer.current);
+    if (bg && lessonKeyRef.current) void writeScene(lessonKeyRef.current, { ...bg, bg: lessonBg.current });
     collab.current = null;
+    lessonKeyRef.current = null;
+    setLessonKey(null);
+    setAway(false);
     history.replaceState(null, "", baseUrl());
     setSession(null);
     setPeers(0);
@@ -173,11 +205,32 @@ export default function App() {
     async (id: string) => {
       if (!api) return;
       await flushSave();
-      if (collab.current) endSession();
+      const c = collab.current;
+      if (c && id === lessonKeyRef.current) {
+        // назад на урок: всё, что ученики сделали за это время, уже в фоновой копии
+        storageKey.current = id;
+        if (!isRoomCopy(id)) {
+          setBoardId(id);
+          setCurrentBoardId(id);
+        }
+        c.attach();
+        api.updateScene({ appState: { viewBackgroundColor: lessonBg.current ?? "#ffffff" }, captureUpdate: CaptureUpdateAction.NEVER });
+        api.history.clear();
+        setAway(false);
+        return;
+      }
+      if (c && !c.detached) {
+        lessonBg.current = api.getAppState().viewBackgroundColor;
+        c.detach();
+        setAway(true);
+      }
+      // пока новая доска не на холсте, ничего не сохраняем — иначе в неё попадёт содержимое старой
+      storageKey.current = null;
+      const saved = await loadScene(id);
+      showScene(saved);
       storageKey.current = id;
       setBoardId(id);
       setCurrentBoardId(id);
-      showScene(await loadScene(id));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [api, flushSave, showScene],
@@ -207,6 +260,15 @@ export default function App() {
     const cur = list.find((b) => b.id === getCurrentBoardId()) ?? list[0];
     await openBoard(cur.id);
   }, [openBoard]);
+
+  // отложенные сохранения не должны пережить редактор (иначе запишут пустую сцену)
+  useEffect(
+    () => () => {
+      clearTimeout(saveTimer.current);
+      clearTimeout(bgSaveTimer.current);
+    },
+    [],
+  );
 
   // открыли ссылку-приглашение
   useEffect(() => {
@@ -283,7 +345,7 @@ export default function App() {
     <BoardsPanel
       boards={boards}
       currentId={storageKey.current && !isRoomCopy(storageKey.current) ? boardId : null}
-      sessionActive={!!session}
+      lessonBoardId={lessonKey}
       onOpen={openBoard}
       onCreate={async () => {
         await flushSave();
@@ -303,6 +365,8 @@ export default function App() {
       }}
     />
   );
+  const lessonName =
+    boards.find((b) => b.id === lessonKey)?.name ?? (lessonKey && isRoomCopy(lessonKey) ? "доска урока" : "");
   const currentName = boards.find((b) => b.id === boardId && storageKey.current === b.id)?.name;
   const openBoardsTab = () => api?.toggleSidebar({ name: "default", tab: "boards", force: true });
 
@@ -317,13 +381,19 @@ export default function App() {
         onPointerUpdate={(p) => api && collab.current?.onPointer(p, api.getAppState())}
         renderTopRightUI={(isMobile) => (
           <div className="lk-top">
+            {away && lessonKey && (
+              <button className="lk-pill lk-return" onClick={() => void openBoard(lessonKey)} title={`Урок идёт на доске «${lessonName}»`}>
+                <span className={`lk-dot ${statusColor(peers, status)}`} />
+                {isMobile ? "К уроку" : `Вернуться к уроку · ${lessonName}`}
+              </button>
+            )}
             {currentName && (
               <button className="lk-pill" onClick={openBoardsTab} title="Мои доски">
                 {boardsIcon}
                 {!isMobile && <span className="lk-pill-text">{currentName}</span>}
               </button>
             )}
-            {session && (
+            {session && !away && (
               <button className="lk-pill" onClick={() => setShareOpen(true)} title={statusText(peers, status)}>
                 <span className={`lk-dot ${statusColor(peers, status)}`} />
                 {!isMobile && statusText(peers, status)}

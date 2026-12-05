@@ -142,3 +142,5 @@ body { overscroll-behavior: none; }
 }
 .lk-icon:hover { background: var(--button-hover-bg, #e9e8ff); }
 .lk-icon.danger { color: var(--color-danger, #db6965); font-weight: 600; }
+.lk-return { background: var(--color-primary, #6965db) !important; color: var(--color-surface-lowest, #fff) !important; font-weight: 600; }
+.lk-live { color: var(--lk-ok, #2f9e44); font-weight: 600; }

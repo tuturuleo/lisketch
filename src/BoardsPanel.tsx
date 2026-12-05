@@ -4,7 +4,8 @@ import type { BoardMeta } from "./storage";
 type Props = {
   boards: BoardMeta[];
   currentId: string | null;
-  sessionActive: boolean;
+  /** на этой доске сейчас идёт урок */
+  lessonBoardId: string | null;
   onOpen: (id: string) => void;
   onCreate: () => void;
   onRename: (id: string, name: string) => void;
@@ -38,8 +39,11 @@ export function BoardsPanel(p: Props) {
       <button className="lk-btn primary lk-new" onClick={p.onCreate}>
         + Новая доска
       </button>
-      {p.sessionActive && (
-        <p className="lk-muted">Идёт совместная работа. При переходе на другую доску сессия остановится.</p>
+      {p.lessonBoardId && (
+        <p className="lk-muted">
+          Можно открыть другую доску и скопировать с неё материалы — связь с учениками сохранится. Их правки
+          продолжат приходить на доску урока.
+        </p>
       )}
       <ul>
         {p.boards.map((b) => {
@@ -64,7 +68,7 @@ export function BoardsPanel(p: Props) {
                   <span className="lk-board-name">{b.name}</span>
                   <span className="lk-board-meta">
                     {ago(b.updatedAt)}
-                    {b.roomId && " · есть ссылка"}
+                    {b.id === p.lessonBoardId ? <b className="lk-live"> · идёт урок</b> : b.roomId && " · есть ссылка"}
                   </span>
                 </button>
               )}
@@ -93,9 +97,11 @@ export function BoardsPanel(p: Props) {
                   <button className="lk-icon" title="Дублировать (например, заготовка для другого ученика)" onClick={() => p.onDuplicate(b.id)}>
                     ⧉
                   </button>
-                  <button className="lk-icon" title="Удалить" onClick={() => setConfirmDel(b.id)}>
-                    🗑
-                  </button>
+                  {b.id !== p.lessonBoardId && (
+                    <button className="lk-icon" title="Удалить" onClick={() => setConfirmDel(b.id)}>
+                      🗑
+                    </button>
+                  )}
                 </div>
               )}
             </li>

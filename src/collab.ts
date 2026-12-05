@@ -1,5 +1,6 @@
 import {
   CaptureUpdateAction,
+  UserIdleState,
   reconcileElements,
   restoreElements,
 } from "@excalidraw/excalidraw";
@@ -8,6 +9,7 @@ import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/ty
 import type {
   AppState,
   BinaryFileData,
+  BinaryFiles,
   Collaborator,
   ExcalidrawImperativeAPI,
   SocketId,
@@ -16,10 +18,19 @@ import type { Msg, Transport } from "./transport/types";
 
 type PointerPayload = Parameters<NonNullable<import("@excalidraw/excalidraw/types").ExcalidrawProps["onPointerUpdate"]>>[0];
 
+/** Доска урока, пока на холсте открыта другая доска */
+export type BackgroundScene = {
+  elements: readonly OrderedExcalidrawElement[];
+  files: BinaryFiles;
+};
+
 /**
  * Синхронизация доски поверх любого транспорта.
  * Каждый элемент Excalidraw несёт version — шлём только изменившиеся,
  * а пришедшие сливаем штатным reconcileElements (побеждает более новая версия).
+ *
+ * Преподаватель может уйти на другую свою доску (detach): связь при этом не рвётся,
+ * правки учеников копятся в фоновой копии доски урока и попадают на холст при возвращении (attach).
  */
 export class Collab {
   private known = new Map<string, number>();
@@ -27,12 +38,15 @@ export class Collab {
   private collaborators = new Map<SocketId, Collaborator>();
   private sceneTimer: ReturnType<typeof setTimeout> | null = null;
   private lastPtr = 0;
+  private bg: BackgroundScene | null = null;
 
   constructor(
     private api: ExcalidrawImperativeAPI,
     private transport: Transport,
     private name: string,
     private onPeers: (n: number) => void,
+    /** правки пришли, пока доска урока в фоне — их надо сохранить */
+    private onBackgroundChange: (scene: BackgroundScene) => void,
   ) {
     // всё, что уже на доске, считаем «известным» — разошлём целиком при подключении
     for (const el of api.getSceneElementsIncludingDeleted()) this.known.set(el.id, el.version);
@@ -40,9 +54,9 @@ export class Collab {
 
     transport.onMessage((m, from) => this.receive(m, from));
     transport.onPeerJoin((id) => {
-      transport.send({ t: "hello", n: this.name }, id);
-      transport.send({ t: "scene", els: this.api.getSceneElementsIncludingDeleted() as unknown as Msg[] }, id);
-      for (const f of Object.values(this.api.getFiles())) transport.send({ t: "file", f }, id);
+      transport.send({ t: "hello", n: this.name, away: !!this.bg }, id);
+      transport.send({ t: "scene", els: this.elements() as unknown as Msg[] }, id);
+      for (const f of Object.values(this.files())) transport.send({ t: "file", f }, id);
       this.setCollaborator(id as SocketId, { username: "…" });
       this.onPeers(transport.peers().length);
     });
@@ -53,9 +67,45 @@ export class Collab {
     });
   }
 
+  get detached() {
+    return !!this.bg;
+  }
+
+  private elements() {
+    return this.bg ? this.bg.elements : this.api.getSceneElementsIncludingDeleted();
+  }
+  private files() {
+    return this.bg ? this.bg.files : this.api.getFiles();
+  }
+
+  /** уйти с доски урока на другую: холст дальше не трогаем, урок живёт в фоне */
+  detach(): BackgroundScene {
+    if (this.sceneTimer) clearTimeout(this.sceneTimer);
+    this.sceneTimer = null;
+    this.flush();
+    this.bg = { elements: this.api.getSceneElementsIncludingDeleted(), files: { ...this.api.getFiles() } };
+    this.api.updateScene({ collaborators: new Map() });
+    this.transport.send({ t: "away", v: true });
+    return this.bg;
+  }
+
+  /** вернуться на доску урока: накопленное за время отсутствия — на холст */
+  attach() {
+    if (!this.bg) return;
+    const { elements, files } = this.bg;
+    this.bg = null;
+    this.api.addFiles(Object.values(files));
+    this.api.updateScene({
+      elements,
+      collaborators: new Map(this.collaborators),
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+    this.transport.send({ t: "away", v: false });
+  }
+
   /** вызывать из onChange Excalidraw */
   onLocalChange() {
-    if (this.sceneTimer) return;
+    if (this.sceneTimer || this.bg) return;
     this.sceneTimer = setTimeout(() => {
       this.sceneTimer = null;
       this.flush();
@@ -63,6 +113,7 @@ export class Collab {
   }
 
   private flush() {
+    if (this.bg) return;
     const changed = this.api
       .getSceneElementsIncludingDeleted()
       .filter((el) => this.known.get(el.id) !== el.version);
@@ -79,7 +130,7 @@ export class Collab {
   }
 
   onPointer(p: PointerPayload, appState: AppState) {
-    if (p.pointersMap.size > 1) return;
+    if (this.bg || p.pointersMap.size > 1) return;
     const now = performance.now();
     if (now - this.lastPtr < 30) return;
     this.lastPtr = now;
@@ -95,23 +146,43 @@ export class Collab {
     const id = from as SocketId;
     switch (m.t) {
       case "hello":
-        this.setCollaborator(id, { username: String(m.n || "Гость") });
+        this.setCollaborator(id, {
+          username: String(m.n || "Гость"),
+          userState: m.away ? UserIdleState.AWAY : UserIdleState.ACTIVE,
+        });
+        break;
+      case "away":
+        // собеседник ушёл на другую доску — показываем его «отошедшим» и прячем курсор
+        this.setCollaborator(id, {
+          userState: m.v ? UserIdleState.AWAY : UserIdleState.ACTIVE,
+          ...(m.v ? { pointer: undefined, selectedElementIds: {} } : {}),
+        });
         break;
       case "scene": {
         const remote = restoreElements(m.els as never, null) as RemoteExcalidrawElement[];
         const merged = reconcileElements(
-          this.api.getSceneElementsIncludingDeleted() as OrderedExcalidrawElement[],
+          this.elements() as OrderedExcalidrawElement[],
           remote,
           this.api.getAppState(),
         );
         for (const el of merged) this.known.set(el.id, el.version);
-        this.api.updateScene({ elements: merged, captureUpdate: CaptureUpdateAction.NEVER });
+        if (this.bg) {
+          this.bg = { ...this.bg, elements: merged };
+          this.onBackgroundChange(this.bg);
+        } else {
+          this.api.updateScene({ elements: merged, captureUpdate: CaptureUpdateAction.NEVER });
+        }
         break;
       }
       case "file": {
         const f = m.f as BinaryFileData;
         this.sentFiles.add(f.id);
-        this.api.addFiles([f]);
+        if (this.bg) {
+          this.bg = { ...this.bg, files: { ...this.bg.files, [f.id]: f } };
+          this.onBackgroundChange(this.bg);
+        } else {
+          this.api.addFiles([f]);
+        }
         break;
       }
       case "ptr":
@@ -131,13 +202,17 @@ export class Collab {
   }
 
   private pushCollaborators() {
+    // чужие курсоры показываем только на доске урока
+    if (this.bg) return;
     this.api.updateScene({ collaborators: new Map(this.collaborators) });
   }
 
-  dispose() {
+  dispose(): BackgroundScene | null {
     if (this.sceneTimer) clearTimeout(this.sceneTimer);
     this.transport.leave();
     this.collaborators.clear();
-    this.pushCollaborators();
+    const bg = this.bg;
+    if (!bg) this.pushCollaborators();
+    return bg;
   }
 }
