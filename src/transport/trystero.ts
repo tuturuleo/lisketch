@@ -89,7 +89,10 @@ export async function joinTrysteroRoom(
   const timer = setInterval(emitStatus, 1500);
 
   return {
-    send: (msg, to) => void action.send(msg as unknown as JsonValue, to ? { target: to } : undefined).catch(() => {}),
+    send: (msg, to) =>
+      void action
+        .send(msg as unknown as JsonValue, to ? { target: to } : undefined)
+        .catch((e) => console.warn("[lisketch] не удалось отправить", msg.t, e)),
     onMessage: (cb) => msgE.on(cb),
     onPeerJoin: (cb) => joinE.on(cb),
     onPeerLeave: (cb) => leaveE.on(cb),

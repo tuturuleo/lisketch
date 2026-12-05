@@ -261,6 +261,11 @@ export default function App() {
     await openBoard(cur.id);
   }, [openBoard]);
 
+  // для отладки в dev-режиме: window.__lk.api / window.__lk.collab
+  useEffect(() => {
+    if (import.meta.env.DEV) (window as unknown as { __lk: unknown }).__lk = { api, collab };
+  }, [api]);
+
   // отложенные сохранения не должны пережить редактор (иначе запишут пустую сцену)
   useEffect(
     () => () => {

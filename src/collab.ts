@@ -1,6 +1,7 @@
 import {
   CaptureUpdateAction,
   UserIdleState,
+  hashElementsVersion,
   reconcileElements,
   restoreElements,
 } from "@excalidraw/excalidraw";
@@ -39,6 +40,8 @@ export class Collab {
   private sceneTimer: ReturnType<typeof setTimeout> | null = null;
   private lastPtr = 0;
   private bg: BackgroundScene | null = null;
+  private syncTimer: ReturnType<typeof setInterval>;
+  private lastRepair = new Map<string, number>();
 
   constructor(
     private api: ExcalidrawImperativeAPI,
@@ -60,6 +63,8 @@ export class Collab {
       this.setCollaborator(id as SocketId, { username: "…" });
       this.onPeers(transport.peers().length);
     });
+    // Сверка состояний: если какое-то сообщение потерялось по дороге, доски сами сойдутся
+    this.syncTimer = setInterval(() => this.sendChecksum(), 4000);
     transport.onPeerLeave((id) => {
       this.collaborators.delete(id as SocketId);
       this.pushCollaborators();
@@ -142,9 +147,32 @@ export class Collab {
     });
   }
 
+  private sendChecksum() {
+    if (!this.transport.peers().length) return;
+    this.transport.send({ t: "sum", h: hashElementsVersion(this.elements()), f: Object.keys(this.files()) });
+  }
+
   private receive(m: Msg, from: string) {
     const id = from as SocketId;
     switch (m.t) {
+      case "sum": {
+        const files = this.files();
+        const missing = (m.f as string[]).filter((fid) => !files[fid]);
+        if (missing.length) this.transport.send({ t: "need", ids: missing }, from);
+        if (m.h === hashElementsVersion(this.elements())) break;
+        // расхождение: отдаём свою доску целиком, собеседник сольёт её штатным reconcile
+        const now = Date.now();
+        if (now - (this.lastRepair.get(from) ?? 0) < 3000) break;
+        this.lastRepair.set(from, now);
+        console.info("[lisketch] доски разошлись — досылаю полную сцену");
+        this.transport.send({ t: "scene", els: this.elements() as unknown as Msg[] }, from);
+        break;
+      }
+      case "need": {
+        const files = this.files();
+        for (const fid of m.ids as string[]) if (files[fid]) this.transport.send({ t: "file", f: files[fid] }, from);
+        break;
+      }
       case "hello":
         this.setCollaborator(id, {
           username: String(m.n || "Гость"),
@@ -209,6 +237,7 @@ export class Collab {
 
   dispose(): BackgroundScene | null {
     if (this.sceneTimer) clearTimeout(this.sceneTimer);
+    clearInterval(this.syncTimer);
     this.transport.leave();
     this.collaborators.clear();
     const bg = this.bg;
