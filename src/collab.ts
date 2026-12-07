@@ -84,6 +84,11 @@ export class Collab {
     });
   }
 
+  /** эта версия элемента пришла от собеседника (или уже была отправлена) */
+  isKnownVersion(id: string, version: number) {
+    return this.known.get(id) === version;
+  }
+
   get detached() {
     return !!this.bg;
   }

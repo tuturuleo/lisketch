@@ -9,8 +9,10 @@ import {
   WelcomeScreen,
   useHandleLibrary,
 } from "@excalidraw/excalidraw";
+import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { BoardsPanel } from "./BoardsPanel";
+import { EraserGuard } from "./eraserGuard";
 import { Collab } from "./collab";
 import {
   baseUrl,
@@ -53,6 +55,7 @@ import { statusColor, statusText } from "./ui";
 
 const LS_THEME = "lisketch:theme";
 
+
 const boardsIcon = (
   <svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
     <rect x="3" y="7" width="14" height="13" rx="2" />
@@ -74,6 +77,10 @@ export default function App() {
   const [boardId, setBoardId] = useState<string | null>(null);
   // доска, на которой идёт урок; преподаватель может временно уйти с неё на другие свои доски
   const [lessonKey, setLessonKey] = useState<string | null>(null);
+  const eraserGuard = useMemo(
+    () => api && new EraserGuard(api, (id, v) => !!collab.current?.isKnownVersion(id, v)),
+    [api],
+  );
   const [away, setAway] = useState(false);
 
   const collab = useRef<Collab | null>(null);
@@ -327,7 +334,8 @@ export default function App() {
     }
   };
 
-  const onChange = (_: unknown, appState: AppState) => {
+  const onChange = (elements: readonly OrderedExcalidrawElement[], appState: AppState) => {
+    eraserGuard?.check(elements, appState);
     collab.current?.onLocalChange();
     if (appState.theme !== theme) {
       setTheme(appState.theme);
