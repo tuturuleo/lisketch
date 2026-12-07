@@ -8,11 +8,12 @@
     "fonts": "node scripts/copy-fonts.mjs",
     "dev": "npm run fonts && vite",
     "build": "npm run fonts && tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "postinstall": "node scripts/patch-excalidraw.mjs"
   },
   "license": "MIT",
   "dependencies": {
-    "@excalidraw/excalidraw": "^0.18.1",
+    "@excalidraw/excalidraw": "0.18.1",
     "@trystero-p2p/mqtt": "^0.27.0",
     "@trystero-p2p/nostr": "^0.27.0",
     "@trystero-p2p/torrent": "^0.27.0",
