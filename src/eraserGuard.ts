@@ -10,7 +10,6 @@ import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/t
 
 export class EraserGuard {
   private alive = new Set<string>();
-  private toastShown = false;
 
   constructor(
     private api: ExcalidrawImperativeAPI,
@@ -33,13 +32,6 @@ export class EraserGuard {
         elements: elements.map((e) => (erasedIds.has(e.id) ? newElementWith(e, { isDeleted: false }) : e)),
         captureUpdate: CaptureUpdateAction.NEVER,
       });
-      if (!this.toastShown) {
-        this.toastShown = true;
-        this.api.setToast({
-          message: "Ластик не стирает картинки. Чтобы удалить картинку, выделите её и нажмите Delete.",
-          duration: 4000,
-        });
-      }
     }
 
     this.alive = new Set(
